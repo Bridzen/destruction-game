@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>God Simulator: Cataclysm Redux</title>
+<style>
+    body { margin: 0; background-color: #050505; overflow: hidden; user-select: none; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    
+    /* UI OVERLAY */
+    #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
+    
+    /* TOOLBAR */
+    #top-bar {
+        pointer-events: auto; background: rgba(20, 20, 20, 0.9); 
+        backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1);
+        margin: 20px auto; padding: 10px 20px; border-radius: 50px;
+        display: flex; gap: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    }
+    
+    .btn {
+        background: transparent; border: 1px solid rgba(255,255,255,0.2); color: #ccc;
+        padding: 8px 16px; border-radius: 20px; cursor: pointer;
+        font-weight: 700; font-size: 14px; text-transform: uppercase;
+        transition: 0.2s; display: flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: rgba(255,255,255,0.1); color: white; transform: translateY(-2px); }
+    .btn.active { background: #e53935; border-color: #ff5252; color: white; box-shadow: 0 0 15px rgba(229, 57, 53, 0.5); }
+    .btn-mode { background: #1e88e5; border-color: #42a5f5; color: white; }
+    
+    /* HUD & CROSSHAIR */
+    #crosshair {
+        position: absolute; top: 50%; left: 50%; width: 4px; height: 4px;
+        background: white; border-radius: 50%; transform: translate(-50%, -50%);
+        box-shadow: 0 0 4px white; border: 1px solid rgba(0,0,0,0.5);
+        display: none; opacity: 0.8;
+    }
+    
+    #hud-stats {
+        position: absolute; bottom: 20px; left: 20px;
+        color: rgba(255,255,255,0.6); font-family: monospace; font-size: 14px;
+        text-shadow: 1px 1px 2px black; pointer-events: none;
+    }
+    #hud-stats b { color: white; font-size: 18px; margin-right: 5px; }
+
+    #controls-hint {
+        position: absolute; bottom: 20px; right: 20px; text-align: right;
+        color: rgba(255,255,255,0.4); font-size: 12px; font-family: monospace;
+        pointer-events: none;
+    }
+
+    /* FLASH EFFECT */
+    #flash-overlay {
+        position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+        background: white; opacity: 0; pointer-events: none; mix-blend-mode: screen;
+        transition: opacity 0.1s; z-index: 999;
+    }
+
+    /* MOBILE JOYSTICK */
+    #mobile-controls { display: none; position: absolute; bottom: 20px; width: 100%; height: 150px; pointer-events: none; }
+    .joystick-area { width: 120px; height: 120px; background: rgba(255,255,255,0.1); border-radius: 50%; position: absolute; bottom: 20px; left: 20px; pointer-events: auto; border: 2px solid rgba(255,255,255,0.2); }
+    .joystick-knob { width: 50px; height: 50px; background: rgba(255,255,255,0.8); border-radius: 50%; position: absolute; top: 35px; left: 35px; pointer-events: none; box-shadow: 0 4px 10px rgba(0,0,0,0.3); }
+    #jump-btn { position: absolute; bottom: 30px; right: 30px; width: 80px; height: 80px; background: rgba(255,50,50,0.3); border-radius: 50%; pointer-events: auto; display: flex; align-items: center; justify-content: center; font-weight: bold; color: white; border: 2px solid rgba(255,100,100,0.5); backdrop-filter: blur(4px); }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+<div id="game-container"></div>
+<div id="flash-overlay"></div>
+<div id="crosshair"></div>
+
+<div id="ui-layer">
+    <div id="top-bar">
+        <button class="btn active" id="tool-meteor" onclick="selectTool('meteor')">☄️ Meteor</button>
+        <button class="btn" id="tool-nuke" onclick="selectTool('nuke')">☢️ Nuke</button>
+        <button class="btn" id="tool-laser" onclick="selectTool('laser')">⚡ Laser</button>
+        <button class="btn btn-mode" id="btn-mode" onclick="toggleCameraMode()">👁️ Possess</button>
+        <button class="btn" onclick="resetWorld()">🔄 Reset</button>
+    </div>
+
+    <div id="hud-stats">
+        <div><b id="stat-fps">60</b> FPS</div>
+        <div><b id="stat-entities">0</b> OBJECTS</div>
+    </div>
+
+    <div id="controls-hint">
+        <div id="hint-god">WASD: Move | Click: Destroy | Scroll: Zoom</div>
+        <div id="hint-human" style="display:none">WASD: Walk | Mouse: Look | Space: Jump</div>
+    </div>
+
+    <div id="mobile-controls">
+        <div class="joystick-area" id="joy-zone"><div class="joystick-knob" id="joy-knob"></div></div>
+        <div id="jump-btn" ontouchstart="doJump()">JUMP</div>
+    </div>
+</div>
+
+<script>
+/**
+ * GOD SIMULATOR: CATACLYSM EDITION
+ * Engine: Three.js
+ * Features: Instanced Rendering, Particle Systems, Physics-based Debris
+ */
+
+// --- CONFIGURATION ---
+const CONFIG = {
+    worldSize: 24, // chunks
+    tileSize: 60,
+    floorHeight: 18,
+    gravity: -120,
+    debrisLife: 4.0,
+    isMobile: /Android|iPhone|iPad/i.test(navigator.userAgent)
+};
+
+// --- GLOBALS ---
+let scene, camera, renderer, clock;
+let cameraMode = 'god'; // 'god' or 'human'
+let currentTool = 'meteor';
+let keys = { w:0, a:0, s:0, d:0, sp:0, shift:0 };
+let mouse = new THREE.Vector2();
+let raycaster = new THREE.Raycaster();
+
+// Groups
+const groups = {
+    buildings: new THREE.Group(),
+    ground: new THREE.Group(),
+    debris: new THREE.Group(),
+    particles: new THREE.Group(),
+    projectiles: new THREE.Group()
+};
+
+// Data Structures
+const instances = {}; // Stores InstancedMesh references
+let debrisList = []; // Array of physics objects
+let particleSystems = []; // Array of particle managers
+let physicsTick = 0;
+let shakeIntensity = 0;
+
+// Camera
+const camOrbit = { r: 1800, theta: 0.8, phi: 0.6, target: new THREE.Vector3() };
+let playerObj = null; // The human we are controlling
+let humans = []; 
+
+// --- INITIALIZATION ---
+function init() {
+    const container = document.getElementById('game-container');
+    
+    // Scene Setup
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a10);
+    scene.fog = new THREE.FogExp2(0x0a0a10, 0.0006);
+
+    // Camera
+    camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 1, 5000);
+    camera.rotation.order = 'YXZ'; // Essential for FPS controls
+
+    // Renderer
+    renderer = new THREE.WebGLRenderer({ antialias: !CONFIG.isMobile, powerPreference: "high-performance" });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Softer shadows
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    container.appendChild(renderer.domElement);
+
+    // Lighting
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfff0dd, 1.2);
+    dirLight.position.set(1000, 2000, 500);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.left = -1500;
+    dirLight.shadow.camera.right = 1500;
+    dirLight.shadow.camera.top = 1500;
+    dirLight.shadow.camera.bottom = -1500;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    // Add Groups
+    Object.values(groups).forEach(g => scene.add(g));
+
+    // Inputs
+    setupInputs();
+    
+    // Generate
+    initMaterials();
+    generateWorld();
+
+    // Start Loop
+    clock = new THREE.Clock();
+    requestAnimationFrame(animate);
+
+    if(CONFIG.isMobile) document.getElementById('mobile-controls').style.display = 'block';
+}
+
+// --- INSTANCED MESHING SYSTEM ---
+const MATS = {};
+const GEOMS = {};
+const TYPE = { FLOOR:0, WALL:1, GLASS:2, PILLAR:3, ROOF:4, DECOR:5 };
+
+function initMaterials() {
+    // Geometries
+    GEOMS.box = new THREE.BoxGeometry(1,1,1);
+    GEOMS.cyl = new THREE.CylinderGeometry(0.5,0.5,1,8);
+
+    // Materials
+    MATS.concrete = new THREE.MeshStandardMaterial({ color: 0x888888, roughness: 0.9 });
+    MATS.brick = new THREE.MeshStandardMaterial({ color: 0x8d6e63, roughness: 1.0 });
+    MATS.glass = new THREE.MeshStandardMaterial({ color: 0x4fc3f7, roughness: 0.1, metalness: 0.9, transparent: true, opacity: 0.6 });
+    MATS.floor = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.8 });
+    MATS.debris = new THREE.MeshStandardMaterial({ color: 0x555555, flatShading: true });
+    
+    // Create Instanced Meshes
+    function createInst(name, geo, mat, count) {
+        const mesh = new THREE.InstancedMesh(geo, mat, count);
+        mesh.castShadow = true; 
+        mesh.receiveShadow = true;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        groups.buildings.add(mesh);
+        instances[name] = { mesh, count: 0, max: count, dummy: new THREE.Object3D(), data: [] };
+    }
+
+    createInst('floor', GEOMS.box, MATS.floor, 20000);
+    createInst('wall', GEOMS.box, MATS.brick, 40000);
+    createInst('glass', GEOMS.box, MATS.glass, 30000);
+    createInst('pillar', GEOMS.cyl, MATS.concrete, 10000);
+}
+
+function addInstance(type, pos, scale, rotY = 0) {
+    const obj = instances[type];
+    if(obj.count >= obj.max) return;
+
+    obj.dummy.position.copy(pos);
+    obj.dummy.scale.copy(scale);
+    obj.dummy.rotation.set(0, rotY, 0);
+    obj.dummy.updateMatrix();
+
+    obj.mesh.setMatrixAt(obj.count, obj.dummy.matrix);
+    
+    // Store metadata for destruction
+    obj.data[obj.count] = { 
+        active: true, 
+        pos: pos.clone(), 
+        scale: scale.clone(), 
+        type: type 
+    };
+    
+    obj.count++;
+}
+
+// --- WORLD GENERATION ---
+function generateWorld() {
+    // Reset Everything
+    Object.values(instances).forEach(i => { i.count = 0; i.mesh.count = 0; });
+    debrisList = [];
+    scene.remove(groups.debris); groups.debris = new THREE.Group(); scene.add(groups.debris);
+    
+    const center = (CONFIG.worldSize * CONFIG.tileSize) / 2;
+    camOrbit.target.set(center, 0, center);
+
+    // Ground Plane
+    const groundGeo = new THREE.PlaneGeometry(3000, 3000);
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.8 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI/2;
+    ground.receiveShadow = true;
+    groups.ground.clear();
+    groups.ground.add(ground);
+
+    // Buildings
+    for(let x=0; x<CONFIG.worldSize; x++) {
+        for(let z=0; z<CONFIG.worldSize; z++) {
+            const tx = x * CONFIG.tileSize;
+            const tz = z * CONFIG.tileSize;
+            
+            // Road Grid
+            if (x % 4 === 0 || z % 4 === 0) continue;
+
+            // Chance to build
+            if(Math.random() > 0.3) {
+                const floors = 4 + Math.floor(Math.random() * 12);
+                buildBuilding(tx, tz, floors);
+            }
+        }
+    }
+
+    Object.values(instances).forEach(i => { i.mesh.count = i.count; i.mesh.instanceMatrix.needsUpdate = true; });
+
+    // Spawn Humans
+    humans = [];
+    for(let i=0; i<50; i++) spawnHuman();
+}
+
+function buildBuilding(x, z, floors) {
+    const s = CONFIG.tileSize - 10; // Building width
+    const h = CONFIG.floorHeight;
+
+    for(let f=0; f<floors; f++) {
+        const y = f * h;
+        
+        // Floor
+        addInstance('floor', new THREE.Vector3(x, y, z), new THREE.Vector3(s, 1, s));
+
+        // Pillars (Corners)
+        const offset = s/2 - 2;
+        addInstance('pillar', new THREE.Vector3(x-offset, y+h/2, z-offset), new THREE.Vector3(4, h, 4));
+        addInstance('pillar', new THREE.Vector3(x+offset, y+h/2, z-offset), new THREE.Vector3(4, h, 4));
+        addInstance('pillar', new THREE.Vector3(x-offset, y+h/2, z+offset), new THREE.Vector3(4, h, 4));
+        addInstance('pillar', new THREE.Vector3(x+offset, y+h/2, z+offset), new THREE.Vector3(4, h, 4));
+
+        // Walls (Glass or Brick)
+        const isGlass = Math.random() > 0.4;
+        const type = isGlass ? 'glass' : 'wall';
+        
+        // 4 Walls
+        addInstance(type, new THREE.Vector3(x, y+h/2, z-offset), new THREE.Vector3(s-4, h, 1));
+        addInstance(type, new THREE.Vector3(x, y+h/2, z+offset), new THREE.Vector3(s-4, h, 1));
+        addInstance(type, new THREE.Vector3(x-offset, y+h/2, z), new THREE.Vector3(1, h, s-4));
+        addInstance(type, new THREE.Vector3(x+offset, y+h/2, z), new THREE.Vector3(1, h, s-4));
+    }
+    // Roof
+    addInstance('floor', new THREE.Vector3(x, floors*h, z), new THREE.Vector3(s, 2, s));
+}
+
+function spawnHuman() {
+    const mat = new THREE.MeshLambertMaterial({ color: Math.random() * 0xffffff });
+    const geo = new THREE.BoxGeometry(2, 6, 2);
+    const mesh = new THREE.Mesh(geo, mat);
+    
+    // Random position on ground
+    mesh.position.set(
+        Math.random() * CONFIG.worldSize * CONFIG.tileSize,
+        3,
+        Math.random() * CONFIG.worldSize * CONFIG.tileSize
+    );
+    
+    scene.add(mesh);
+    humans.push({
+        mesh: mesh,
+        vel: new THREE.Vector3(),
+        dest: new THREE.Vector3(),
+        state: 'idle',
+        timer: 0
+    });
+}
+
+// --- DESTRUCTION SYSTEM ---
+
+function triggerExplosion(pos, radius, force) {
+    shakeIntensity = Math.min(shakeIntensity + force * 0.05, 2.0);
+    spawnFlash(pos);
+
+    // Particles
+    spawnExplosionParticles(pos, radius);
+
+    // Check Instances
+    const zero = new THREE.Matrix4().set(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+    const tmpPos = new THREE.Vector3();
+
+    Object.keys(instances).forEach(key => {
+        const inst = instances[key];
+        let dirty = false;
+
+        for(let i=0; i<inst.count; i++) {
+            if(!inst.data[i].active) continue;
+            
+            // Calculate distance
+            const d = inst.data[i].pos.distanceTo(pos);
+            
+            if(d < radius) {
+                // DESTROY
+                inst.data[i].active = false;
+                inst.mesh.setMatrixAt(i, zero);
+                dirty = true;
+
+                // Create Debris Chunk
+                createDebris(inst.data[i], pos, force);
+            }
+        }
+        if(dirty) inst.mesh.instanceMatrix.needsUpdate = true;
+    });
+
+    // Humans
+    humans.forEach(h => {
+        if(h.mesh.visible && h.mesh.position.distanceTo(pos) < radius) {
+            h.mesh.visible = false;
+            createDebris({
+                pos: h.mesh.position,
+                scale: new THREE.Vector3(2,6,2),
+                type: 'wall' // treat as red chunk
+            }, pos, force, 0xff0000);
+            
+            // If player dies
+            if(cameraMode === 'human' && playerObj === h) {
+                toggleCameraMode(); // Force back to god
+                showFlash();
+            }
+        }
+    });
+}
+
+function createDebris(data, explosionCenter, force, colorOverride) {
+    if(debrisList.length > 500) return; // Limit debris
+
+    const geo = GEOMS.box;
+    // Clone logic for physics mesh
+    const mat = colorOverride ? 
+        new THREE.MeshBasicMaterial({color: colorOverride}) : 
+        (data.type === 'glass' ? MATS.glass : MATS.debris);
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(data.pos);
+    mesh.scale.copy(data.scale).multiplyScalar(0.9); // Slightly smaller
+    mesh.rotation.set(Math.random(), Math.random(), Math.random());
+    
+    groups.debris.add(mesh);
+
+    // Physics vector
+    const dir = new THREE.Vector3().subVectors(data.pos, explosionCenter).normalize();
+    const vel = dir.multiplyScalar(force * Math.random()).add(new THREE.Vector3(0, force*0.5, 0));
+
+    debrisList.push({
+        mesh: mesh,
+        vel: vel,
+        rotVel: new THREE.Vector3(Math.random()-0.5, Math.random()-0.5, Math.random()-0.5).multiplyScalar(5),
+        life: CONFIG.debrisLife + Math.random()
+    });
+}
+
+function spawnExplosionParticles(pos, radius) {
+    // Simple particle burst using one geometry
+    const count = 30;
+    const geo = new THREE.BufferGeometry();
+    const positions = [];
+    const velocities = [];
+
+    for(let i=0; i<count; i++) {
+        positions.push(pos.x, pos.y, pos.z);
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.random() * Math.PI;
+        const speed = Math.random() * radius * 2;
+        velocities.push(
+            Math.sin(phi)*Math.cos(theta)*speed,
+            Math.cos(phi)*speed,
+            Math.sin(phi)*Math.sin(theta)*speed
+        );
+    }
+
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({ 
+        color: 0xffaa00, size: radius/3, 
+        transparent: true, opacity: 1, 
+        blending: THREE.AdditiveBlending 
+    });
+    
+    const points = new THREE.Points(geo, mat);
+    groups.particles.add(points);
+    
+    particleSystems.push({
+        mesh: points,
+        vels: velocities,
+        age: 0,
+        life: 1.0
+    });
+}
+
+function spawnFlash(pos) {
+    const light = new THREE.PointLight(0xffaa00, 5, 200);
+    light.position.copy(pos);
+    scene.add(light);
+    setTimeout(() => scene.remove(light), 150);
+}
+
+function showFlash() {
+    const el = document.getElementById('flash-overlay');
+    el.style.opacity = 1;
+    setTimeout(() => el.style.opacity = 0, 100);
+}
+
+// --- PROJECTILES ---
+function fireProjectile(target) {
+    const type = currentTool;
+    const origin = target.clone().add(new THREE.Vector3(0, 800, 0));
+    
+    // Visual
+    const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry( type==='nuke'?10:4 ), 
+        new THREE.MeshBasicMaterial({color: type==='laser'?0x00ffff:0xff5500})
+    );
+    mesh.position.copy(origin);
+    groups.projectiles.add(mesh);
+
+    const speed = type === 'laser' ? 2000 : 600;
+
+    const proj = {
+        mesh: mesh,
+        pos: origin,
+        target: target,
+        type: type,
+        speed: speed
+    };
+
+    function update(dt) {
+        const dir = new THREE.Vector3().subVectors(proj.target, proj.pos).normalize();
+        proj.pos.add(dir.multiplyScalar(proj.speed * dt));
+        proj.mesh.position.copy(proj.pos);
+        
+        if(proj.pos.distanceTo(proj.target) < 20) {
+            // Impact
+            groups.projectiles.remove(proj.mesh);
+            if(type === 'meteor') triggerExplosion(proj.target, 80, 80);
+            if(type === 'nuke') {
+                triggerExplosion(proj.target, 250, 150);
+                showFlash();
+            }
+            if(type === 'laser') triggerExplosion(proj.target, 40, 50);
+            return false; // Dead
+        }
+        return true; // Alive
+    }
+    
+    // Add to animation loop (simple implementation)
+    proj.update = update;
+    if(!window.activeProjectiles) window.activeProjectiles = [];
+    window.activeProjectiles.push(proj);
+}
+
+// --- CONTROLS ---
+
+function setupInputs() {
+    // Keyboard
+    document.addEventListener('keydown', e => {
+        const k = e.key.toLowerCase();
+        if(k==='w') keys.w=1; if(k==='a') keys.a=1; if(k==='s') keys.s=1; if(k==='d') keys.d=1;
+        if(k===' ') keys.sp=1; if(k==='shift') keys.shift=1;
+    });
+    document.addEventListener('keyup', e => {
+        const k = e.key.toLowerCase();
+        if(k==='w') keys.w=0; if(k==='a') keys.a=0; if(k==='s') keys.s=0; if(k==='d') keys.d=0;
+        if(k===' ') keys.sp=0; if(k==='shift') keys.shift=0;
+    });
+
+    // Mouse
+    const cvs = renderer.domElement;
+    cvs.addEventListener('mousedown', e => {
+        if(cameraMode === 'god') {
+            if(e.button === 0) { // Left Click
+                mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+                mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+                raycaster.setFromCamera(mouse, camera);
+                const hits = raycaster.intersectObject(groups.ground.children[0]);
+                if(hits.length) fireProjectile(hits[0].point);
+            } else if (e.button === 2) { // Right Drag
+                keys.dragging = true;
+            }
+        } else {
+            if(!document.pointerLockElement) cvs.requestPointerLock();
+            else {
+                // Shoot ray from center
+                raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+                const hits = raycaster.intersectObjects(groups.buildings.children);
+                if(hits.length && hits[0].distance < 100) {
+                    triggerExplosion(hits[0].point, 20, 30);
+                }
+            }
+        }
+    });
+
+    document.addEventListener('mouseup', () => keys.dragging = false);
+    
+    document.addEventListener('mousemove', e => {
+        if(cameraMode === 'god' && keys.dragging) {
+            camOrbit.theta -= e.movementX * 0.005;
+            camOrbit.phi -= e.movementY * 0.005;
+            camOrbit.phi = Math.max(0.1, Math.min(Math.PI/2 - 0.1, camOrbit.phi));
+        } else if (cameraMode === 'human' && document.pointerLockElement) {
+            camera.rotation.y -= e.movementX * 0.002;
+            camera.rotation.x -= e.movementY * 0.002;
+            camera.rotation.x = Math.max(-Math.PI/2, Math.min(Math.PI/2, camera.rotation.x));
+        }
+    });
+
+    cvs.addEventListener('wheel', e => {
+        if(cameraMode === 'god') camOrbit.r = Math.max(200, Math.min(3000, camOrbit.r + e.deltaY));
+    });
+
+    // Touch
+    setupTouch();
+}
+
+function setupTouch() {
+    const joy = document.getElementById('joy-zone');
+    const knob = document.getElementById('joy-knob');
+    let touchId = null;
+    let startX, startY;
+
+    joy.addEventListener('touchstart', e => {
+        e.preventDefault();
+        const t = e.changedTouches[0];
+        touchId = t.identifier;
+        startX = t.clientX; startY = t.clientY;
+    });
+
+    joy.addEventListener('touchmove', e => {
+        e.preventDefault();
+        for(let i=0; i<e.changedTouches.length; i++) {
+            if(e.changedTouches[i].identifier === touchId) {
+                const t = e.changedTouches[i];
+                let dx = t.clientX - startX;
+                let dy = t.clientY - startY;
+                const dist = Math.sqrt(dx*dx+dy*dy);
+                const max = 35;
+                if(dist > max) { dx = (dx/dist)*max; dy = (dy/dist)*max; }
+                knob.style.transform = `translate(${dx}px, ${dy}px)`;
+                
+                // Simulate keys
+                keys.w = dy < -10 ? 1 : 0;
+                keys.s = dy > 10 ? 1 : 0;
+                keys.a = dx < -10 ? 1 : 0;
+                keys.d = dx > 10 ? 1 : 0;
+            }
+        }
+    });
+
+    joy.addEventListener('touchend', e => {
+        touchId = null;
+        knob.style.transform = `translate(0px, 0px)`;
+        keys.w=0; keys.s=0; keys.a=0; keys.d=0;
+    });
+
+    // Tap to shoot
+    renderer.domElement.addEventListener('touchstart', e => {
+        if(e.touches.length > 1) return; // Ignore multitouch for look
+        if(e.target !== renderer.domElement) return;
+        
+        if(cameraMode === 'god') {
+            mouse.x = (e.touches[0].clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.touches[0].clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const hits = raycaster.intersectObject(groups.ground.children[0]);
+            if(hits.length) fireProjectile(hits[0].point);
+        }
+    });
+}
+
+// --- GAME LOOP ---
+
+function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.1); // Cap delta
+
+    // 1. Camera Logic
+    if(cameraMode === 'god') {
+        const x = camOrbit.target.x + camOrbit.r * Math.sin(camOrbit.phi) * Math.sin(camOrbit.theta);
+        const y = camOrbit.r * Math.cos(camOrbit.phi);
+        const z = camOrbit.target.z + camOrbit.r * Math.sin(camOrbit.phi) * Math.cos(camOrbit.theta);
+        
+        // Pan
+        const speed = 500 * dt;
+        if(keys.w) camOrbit.target.z -= speed;
+        if(keys.s) camOrbit.target.z += speed;
+        if(keys.a) camOrbit.target.x -= speed;
+        if(keys.d) camOrbit.target.x += speed;
+
+        // Shake
+        const shakeX = (Math.random()-0.5) * shakeIntensity * 10;
+        const shakeY = (Math.random()-0.5) * shakeIntensity * 10;
+        const shakeZ = (Math.random()-0.5) * shakeIntensity * 10;
+
+        camera.position.set(x+shakeX, y+shakeY, z+shakeZ);
+        camera.lookAt(camOrbit.target);
+    } else if (cameraMode === 'human' && playerObj) {
+        updatePlayer(dt);
+        
+        // Camera follows player head
+        camera.position.copy(playerObj.mesh.position).add(new THREE.Vector3(0, 3, 0));
+        // Rotation is handled by input events, but we add shake
+        camera.position.y += (Math.random()-0.5) * shakeIntensity * 2;
+    }
+
+    // Decay Shake
+    shakeIntensity = Math.max(0, shakeIntensity - dt * 2);
+
+    // 2. Physics & Particles
+    updateDebris(dt);
+    updateParticles(dt);
+    
+    if(window.activeProjectiles) {
+        window.activeProjectiles = window.activeProjectiles.filter(p => p.update(dt));
+    }
+
+    // 3. AI
+    updateHumans(dt);
+
+    renderer.render(scene, camera);
+    updateStats();
+}
+
+function updatePlayer(dt) {
+    if(!playerObj) return;
+    
+    const moveSpeed = 40;
+    const dir = new THREE.Vector3();
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    forward.y = 0; forward.normalize();
+    right.y = 0; right.normalize();
+
+    if(keys.w) dir.add(forward);
+    if(keys.s) dir.sub(forward);
+    if(keys.a) dir.sub(right);
+    if(keys.d) dir.add(right);
+
+    // Gravity
+    playerObj.vel.y += CONFIG.gravity * dt;
+
+    if(dir.lengthSq() > 0) {
+        dir.normalize().multiplyScalar(moveSpeed * dt);
+        playerObj.mesh.position.add(dir);
+    }
+
+    playerObj.mesh.position.y += playerObj.vel.y * dt;
+
+    // Ground Collision (Simple)
+    if(playerObj.mesh.position.y < 3) {
+        playerObj.mesh.position.y = 3;
+        playerObj.vel.y = 0;
+        if(keys.sp) playerObj.vel.y = 60; // Jump
+    }
+}
+
+function updateDebris(dt) {
+    for(let i=debrisList.length-1; i>=0; i--) {
+        const d = debrisList[i];
+        d.life -= dt;
+        
+        // Gravity
+        d.vel.y += CONFIG.gravity * dt;
+        
+        // Move
+        d.mesh.position.addScaledVector(d.vel, dt);
+        d.mesh.rotation.x += d.rotVel.x * dt;
+        d.mesh.rotation.y += d.rotVel.y * dt;
+
+        // Ground Bounce
+        if(d.mesh.position.y < 1) {
+            d.mesh.position.y = 1;
+            d.vel.y *= -0.5; // Bounce
+            d.vel.x *= 0.8;  // Friction
+            d.vel.z *= 0.8;
+        }
+
+        if(d.life <= 0) {
+            groups.debris.remove(d.mesh);
+            debrisList.splice(i, 1);
+        }
+    }
+}
+
+function updateParticles(dt) {
+    for(let i=particleSystems.length-1; i>=0; i--) {
+        const sys = particleSystems[i];
+        sys.age += dt;
+        const positions = sys.mesh.geometry.attributes.position.array;
+        
+        for(let j=0; j<sys.vels.length; j+=3) {
+            // Apply velocity
+            positions[j]   += sys.vels[j] * dt;
+            positions[j+1] += sys.vels[j+1] * dt;
+            positions[j+2] += sys.vels[j+2] * dt;
+            
+            // Drag
+            sys.vels[j] *= 0.95;
+            sys.vels[j+1] *= 0.95;
+            sys.vels[j+2] *= 0.95;
+        }
+        sys.mesh.geometry.attributes.position.needsUpdate = true;
+        sys.mesh.material.opacity = 1 - (sys.age / sys.life);
+
+        if(sys.age >= sys.life) {
+            groups.particles.remove(sys.mesh);
+            sys.mesh.geometry.dispose();
+            particleSystems.splice(i, 1);
+        }
+    }
+}
+
+function updateHumans(dt) {
+    humans.forEach(h => {
+        if(h === playerObj || !h.mesh.visible) return;
+
+        // Random AI
+        if(h.state === 'idle') {
+            h.timer -= dt;
+            if(h.timer < 0) {
+                h.state = 'move';
+                h.timer = 2 + Math.random()*3;
+                h.dest.set(
+                    (Math.random()-0.5)*100 + h.mesh.position.x,
+                    3,
+                    (Math.random()-0.5)*100 + h.mesh.position.z
+                );
+            }
+        } else if (h.state === 'move') {
+            const dir = new THREE.Vector3().subVectors(h.dest, h.mesh.position);
+            dir.y = 0;
+            if(dir.length() < 1 || h.timer < 0) {
+                h.state = 'idle';
+                h.timer = 1 + Math.random();
+            } else {
+                dir.normalize();
+                h.mesh.position.addScaledVector(dir, 10 * dt);
+                h.mesh.lookAt(h.dest);
+                h.timer -= dt;
+            }
+        }
+        
+        // Simple Gravity
+        if(h.mesh.position.y > 3) h.mesh.position.y -= 50*dt;
+        if(h.mesh.position.y < 3) h.mesh.position.y = 3;
+    });
+}
+
+// --- UI HELPERS ---
+
+window.selectTool = function(tool) {
+    currentTool = tool;
+    document.querySelectorAll('#top-bar .btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('tool-'+tool).classList.add('active');
+};
+
+window.toggleCameraMode = function() {
+    if(cameraMode === 'god') {
+        // Find visible human
+        const valid = humans.filter(h => h.mesh.visible);
+        if(valid.length === 0) { alert("No humans left to possess!"); return; }
+        
+        playerObj = valid[Math.floor(Math.random() * valid.length)];
+        cameraMode = 'human';
+        document.getElementById('btn-mode').innerText = "☁️ God Mode";
+        document.getElementById('btn-mode').classList.add('active');
+        document.getElementById('crosshair').style.display = 'block';
+        document.getElementById('hint-god').style.display = 'none';
+        document.getElementById('hint-human').style.display = 'block';
+        showFlash();
+    } else {
+        cameraMode = 'god';
+        playerObj = null;
+        document.exitPointerLock();
+        document.getElementById('btn-mode').innerText = "👁️ Possess";
+        document.getElementById('btn-mode').classList.remove('active');
+        document.getElementById('crosshair').style.display = 'none';
+        document.getElementById('hint-god').style.display = 'block';
+        document.getElementById('hint-human').style.display = 'none';
+        
+        // Reset Cam Rotation
+        camera.rotation.set(0,0,0);
+    }
+};
+
+window.resetWorld = function() {
+    generateWorld();
+    if(cameraMode === 'human') toggleCameraMode();
+};
+
+window.doJump = function() {
+    keys.sp = 1;
+    setTimeout(() => keys.sp = 0, 100);
+}
+
+let lastFrame = 0;
+function updateStats() {
+    const now = performance.now();
+    if(now - lastFrame >= 500) {
+        document.getElementById('stat-fps').innerText = Math.round(1000 / (now - lastFrame + 0.1) * 30); // Approx
+        document.getElementById('stat-entities').innerText = debrisList.length + humans.length;
+        lastFrame = now;
+    }
+}
+
+// Boot
+window.onload = init;
+</script>
+</body>
+</html>
